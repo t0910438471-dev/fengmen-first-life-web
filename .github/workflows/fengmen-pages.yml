@@ -1,5 +1,8 @@
 name: Publish Fengmen game
 on:
+  push:
+    branches: [main]
+    paths: ['dist-web/**']
   workflow_dispatch:
   release:
     types: [published]
