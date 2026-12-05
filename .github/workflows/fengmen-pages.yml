@@ -1,0 +1,91 @@
+name: Publish Fengmen game
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: fengmen-pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: pages
+        uses: actions/configure-pages@v5
+      - name: Unpack the verified web build attached to a release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+          SITE: ${{ steps.pages.outputs.base_url }}
+        run: |
+          set -eu
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+[a-z]?$ ]]
+          file="web-$TAG.zip"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$file" --dir "$RUNNER_TEMP"
+          python3 - "$RUNNER_TEMP/$file" <<'PY'
+          import hashlib, html, json, os, re, shutil, sys, zipfile
+          from pathlib import Path
+          source = Path(sys.argv[1])
+          release = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())['release']
+          checksum = re.search(r'(?im)^SHA-256: ([a-f0-9]{64})\s*$', release['body'] or '')
+          if not checksum or hashlib.file_digest(source.open('rb'), 'sha256').hexdigest() != checksum[1]:
+              sys.exit('Release checksum mismatch')
+          dest = Path('dist-web')
+          if dest.exists():
+              shutil.rmtree(dest)
+          root = {'index.html','404.html','sw.js','manifest.webmanifest','icon-192.png','icon-512.png','hero-landscape.png'}
+          with zipfile.ZipFile(source) as z:
+              entries = z.infolist()
+              if sum(f.file_size for f in entries) > 1_000_000_000 or len({f.filename for f in entries}) != len(entries):
+                  sys.exit('Invalid release size or duplicate paths')
+              for f in entries:
+                  valid_asset = re.fullmatch(r'assets/(?:[\w-]+/)*[\w.-]+\.(?:avif|webp|glb|png|jpe?g|js|css|woff2?|ogg|mp3|wav|wasm)', f.filename, re.ASCII)
+                  if (f.filename not in root and not valid_asset) or f.file_size > 25*1024**2 or (f.external_attr >> 28) == 10:
+                      sys.exit('Unexpected entry in release')
+              if not root.issubset(z.namelist()):
+                  sys.exit('Incomplete web release')
+              z.extractall(dest)
+          index = dest / 'index.html'
+          page = index.read_text(encoding='utf-8')
+          base = os.environ['SITE'].rstrip('/') + '/'
+          for field, value in [('url', base), ('image', base+'hero-landscape.png')]:
+              pattern = r'<meta\b[^>]*\bproperty="og:' + field + r'"[^>]*>'
+              tag = '<meta property="og:'+field+'" content="'+html.escape(value, quote=True)+'">'
+              page, n = re.subn(pattern, tag, page, count=1)
+              if not n and field == 'url' and '</head>' in page:
+                  page, n = page.replace('</head>', tag+'</head>', 1), 1
+              if n != 1:
+                  sys.exit('Missing share metadata')
+          index.write_text(page, encoding='utf-8')
+          PY
+      - name: Check release files
+        shell: bash
+        run: |
+          set -eu
+          test -f dist-web/index.html
+          test -f dist-web/404.html
+          bad="$(find dist-web \( -type l -o -type f -size +26214400c \) -print -quit)"
+          if [ -n "$bad" ]; then
+            echo "::error::Invalid release file $bad"
+            exit 1
+          fi
+          test "$(du -sb dist-web | cut -f1)" -le 1000000000
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: dist-web
+      - id: deployment
+        uses: actions/deploy-pages@v4
