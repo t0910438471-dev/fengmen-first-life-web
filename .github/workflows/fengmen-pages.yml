@@ -133,3 +133,9 @@ jobs:
           }
           check().catch(e=>{console.error(e);process.exitCode=1})
           NODE
+      - name: Verify the HD-2D guest chapter selector
+        if: ${{ hashFiles('dist-web/hd2d-play-788546f2/index.html') != '' }}
+        timeout-minutes: 6
+        env:
+          PAGES_URL: ${{ steps.deployment.outputs.page_url }}
+        run: node scripts/verify-hd2d-guest.mjs "${PAGES_URL%/}/hd2d-play-788546f2/" dist-web/hd2d-play-788546f2/index.html
